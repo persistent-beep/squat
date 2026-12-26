@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="ru">
 <head>
@@ -32,6 +33,7 @@
     border: 1px solid #1d2833;
   }
   #video, #overlay { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  #video.mirrored { transform: scaleX(-1); }
   #overlay { pointer-events: none; }
   #start-screen {
     position: absolute; inset: 0; z-index: 5;
@@ -166,7 +168,7 @@
       <h2>⚙️ Чувствительность</h2>
       <div class="slider-row">
         <label for="depth">Глубина приседа</label>
-        <input type="range" id="depth" min="70" max="120" value="120" step="1">
+        <input type="range" id="depth" min="70" max="120" value="100" step="1">
         <output id="depth-out">100°</output>
       </div>
       <div class="slider-row">
@@ -352,6 +354,7 @@ async function startCamera(deviceId) {
   state.deviceId = st.deviceId || deviceId || null;
   state.facing = (st.facingMode === 'environment') ? 'environment' : 'user';
   state.mirror = state.facing === 'user';
+  video.classList.toggle('mirrored', state.mirror);   // mirror the video itself, not just the skeleton
   // sync mirror chips
   document.querySelectorAll('#mirror-chips .chip').forEach(c =>
     c.classList.toggle('active', (c.dataset.mirror === '1') === state.mirror));
@@ -407,13 +410,13 @@ async function initPose() {
     locateFile: (file) => CDN + file,
   });
   pose.setOptions({
-    modelComplexity: 0,          // lite — fastest on phone
-    smoothLandmarks: true,
+    modelComplexity: 1,          // full model: lite (0) misreads knee angles by ~50° in tests
+    smoothLandmarks: true,       // 12GB-RAM phone handles it fine
     enableSegmentation: false,
     minDetectionConfidence: 0.5,
     minTrackingConfidence: 0.5,
   });
-  pose.onResults(onResults);
+  pose.onResults(onResults);     // without this the model runs but results go nowhere
   await pose.initialize();
   poseReady = true;
   return pose;
@@ -461,7 +464,9 @@ function visibleEnough(lm) {
     [23, 25, 27],  // left hip-knee-ankle
     [24, 26, 28],  // right
   ];
-  return legs.some(chain => chain.every(i => lm[i] && vis(i) > 0.5));
+  // 0.4 not 0.5: on real side-view squats MediaPipe often reports the near
+  // ankle at ~0.49 — a stricter gate silently rejects valid squats (found in e2e test).
+  return legs.some(chain => chain.every(i => lm[i] && vis(i) > 0.4));
 }
 function bestLeg(lm) {
   // Prefer the leg whose WEAKEST landmark is strongest (a fully visible chain
@@ -521,9 +526,9 @@ function lmToCanvas(lm) {
 function drawLandmarks(lm) {
   const W = overlay.width, H = overlay.height;
   octx.clearRect(0, 0, W, H);
-  if (!lm) { drawIdle(); return; }
+  if (!lm || !state.canvasInfo) { drawIdle(); return; }   // canvas not fitted yet (camera off)
   const toC = lmToCanvas(lm);
-  const t = toC(25); // dummy to ensure canvasInfo
+  if (!toC) { drawIdle(); return; }
   // skeleton
   octx.lineWidth = 4 * (devicePixelRatio || 1);
   octx.strokeStyle = 'rgba(34,197,94,.9)';
@@ -549,6 +554,7 @@ function drawLandmarks(lm) {
 }
 function drawAngleBadge(kneeLm, angle) {
   const toC = lmToCanvas([{ x: kneeLm.x, y: kneeLm.y }, { x: 0, y: 0 }, { x: 0, y: 0 }]);
+  if (!toC) return;                       // canvas not fitted yet
   const pos = toC(0);
   const dpr = devicePixelRatio || 1;
   octx.font = (14 * dpr) + 'px system-ui';
@@ -667,8 +673,7 @@ document.querySelectorAll('#mirror-chips .chip').forEach(chip => {
     document.querySelectorAll('#mirror-chips .chip').forEach(c => c.classList.remove('active'));
     chip.classList.add('active');
     state.mirror = chip.dataset.mirror === '1';
-    state.facing = state.mirror ? 'user' : 'environment';
-    // no camera restart needed for overlay mirroring; but facing hint update
+    video.classList.toggle('mirrored', state.mirror);
     toast(state.mirror ? 'Зеркальный режим (фронталка)' : 'Обычный режим (задняя)');
   });
 });
@@ -690,12 +695,16 @@ document.addEventListener('visibilitychange', () => {
 
 /* expose for tests */
 window.__squat = { state, updateSquat, angleBetween, numWord, bestLeg, visibleEnough };
+window.__testHooks = {
+  initPose, getPose: () => pose, isPoseReady: () => poseReady,
+  dispatchResults: onResults,   // replay landmark frames into the app pipeline (e2e tests)
+};
 </script>
 
 <script>
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js');
 </script>
 
-
 </body>
 </html>
+
